@@ -70,6 +70,31 @@ async def get_order(order_id: str, request: Request):
     return {"provider": "amazon", "order": order}
 
 
+@router.get("/kindle/books")
+async def kindle_books(request: Request):
+    """List Kindle books that have highlights/notes (asin, title, author)."""
+    result = await amazon_session.get_kindle_books()
+    status_code = 401 if result.get("error") == "not_authenticated" else 200
+    await log_request(request, "amazon", "kindle/books", status_code)
+    if status_code == 401:
+        raise HTTPException(status_code=401, detail="Session expired. Re-login required.")
+    return {"provider": "amazon", "books": result["books"]}
+
+
+@router.get("/kindle/books/{asin}/highlights")
+async def kindle_highlights(asin: str, request: Request):
+    """Get highlights and notes for one Kindle book (color, location, text, note)."""
+    result = await amazon_session.get_kindle_highlights(asin)
+    error = result.get("error")
+    status_code = {None: 200, "not_authenticated": 401, "not_found": 404}.get(error, 500)
+    await log_request(request, "amazon", f"kindle/books/{asin}/highlights", status_code)
+    if error == "not_authenticated":
+        raise HTTPException(status_code=401, detail="Session expired. Re-login required.")
+    if error == "not_found":
+        raise HTTPException(status_code=404, detail="No Kindle notebook found for that ASIN.")
+    return {"provider": "amazon", **{k: v for k, v in result.items() if k != "error"}}
+
+
 @router.get("/cart")
 async def get_cart(request: Request):
     """View current Amazon cart contents."""
