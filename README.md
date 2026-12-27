@@ -33,6 +33,8 @@ Browser-automated via Playwright. Requires an interactive login session.
 | `/amazon/cart/{item_id}` | DELETE | Remove item from cart |
 | `/amazon/search` | GET | Search products (`?q=...&page=N`) |
 | `/amazon/items/{asin}` | GET | Product details by ASIN |
+| `/amazon/kindle/books` | GET | Kindle books that have highlights/notes (asin, title, author) |
+| `/amazon/kindle/books/{asin}/highlights` | GET | Highlights and notes for one book (color, location, text, note) |
 
 ### Monarch Money (`/monarch`)
 API-based via [monarchmoneycommunity](https://github.com/bradleyseanf/monarchmoneycommunity).
@@ -99,6 +101,58 @@ Alternatively, place a Monarch Money API token in:
 ```
 
 The file can contain the bare token, `Token <hex>`, or the full `authorization: Token <hex>` header.
+
+### Amazon Session
+
+To renew an expired Amazon session, run from an interactive terminal on the
+machine hosting Octo Satellite:
+
+```bash
+./login-amazon.sh
+```
+
+It signs in with a headless browser, starting from the saved session, and
+prompts in the terminal for your email, password and any two-factor code. When
+it reaches the orders page it saves the session and prints
+`Amazon authentication succeeded`. Then restart the service so it loads the new
+session — a running server keeps the old session in memory until restarted.
+
+If Amazon shows an "I am human" check or a passkey prompt, headless sign-in
+can't continue. Rerun with a real browser window and do everything in it by
+hand:
+
+```bash
+./login-amazon.sh --visible
+```
+
+`POST /amazon/login` does the same thing from a running server, but saves a
+session without the device-trust steps the script keeps; prefer the script.
+
+If the login fails, the script saves `login-failure.png` next to the session
+file. While it runs it also prints each page URL and keeps `login-progress.png`
+up to date, which is the quickest way to see where a hang is.
+
+### Windows
+
+The scripts work on Windows with Git for Windows installed, with these caveats:
+
+- Use the Windows venv layout: `python -m venv .venv`, then
+  `.venv\Scripts\python.exe -m pip install -r requirements.txt` and
+  `.venv\Scripts\python.exe -m playwright install chromium`.
+  `login-amazon.sh` finds `.venv/Scripts/python.exe` automatically.
+- Run it from a real Windows console (PowerShell or Windows Terminal), not the
+  Git Bash (mintty) window, so native Python can read the console:
+  ```powershell
+  $env:PYTHONUTF8 = "1"
+  & "C:\Program Files\Git\bin\bash.exe" ./login-amazon.sh --visible
+  ```
+  Use `--visible` on Windows: Amazon bot-checks the headless browser.
+  `PYTHONUTF8=1` avoids a `UnicodeEncodeError` on the emoji in console output
+  under the default cp1252 encoding.
+- Do not start the server with `OCTO_RELOAD=true` on Windows. uvicorn's reload
+  mode uses an event loop that can't spawn subprocesses, so every Playwright
+  call fails with `NotImplementedError` (HTTP 500).
+- `login-amazon.sh` can't restart the service on Windows; restart it yourself.
 
 ## Running
 

@@ -20,6 +20,7 @@ SESSION_DIR = Path(settings.amazon_session_dir).expanduser()
 # Amazon keeps showing "Hello, <name>" on the account homepage after the session
 # goes stale, but order history demands a fresh sign-in — so probe auth here.
 AUTH_CHECK_URL = "https://www.amazon.com/your-orders/orders"
+KINDLE_NOTEBOOK_URL = "https://read.amazon.com/notebook"
 
 
 class AmazonSession:
@@ -246,6 +247,96 @@ class AmazonSession:
 
                 await self.save_session()
                 return order
+            finally:
+                await page.close()
+
+    async def get_kindle_books(self) -> dict:
+        """List books that have a Kindle notebook (highlights/notes) page.
+
+        Returns {"books": [{"asin", "title", "author"}]} or {"error": "not_authenticated"}.
+        """
+        async with self._lock:
+            page = await self._new_page()
+            try:
+                await page.goto(KINDLE_NOTEBOOK_URL, wait_until="domcontentloaded")
+                if not await self._verify_authenticated(page):
+                    return {"error": "not_authenticated", "books": []}
+                await page.wait_for_selector(
+                    "#kp-notebook-library .kp-notebook-library-each-book", timeout=20000
+                )
+                books = await page.evaluate(r"""() => [
+                    ...document.querySelectorAll('#kp-notebook-library .kp-notebook-library-each-book')
+                ].map(e => ({
+                    asin: e.id,
+                    title: (e.querySelector('h2') || {}).innerText || null,
+                    author: ((e.querySelector('p') || {}).innerText || '').replace(/^By:\s*/, '') || null,
+                }))""")
+                await self.save_session()
+                return {"error": None, "books": books}
+            finally:
+                await page.close()
+
+    async def get_kindle_highlights(self, asin: str) -> dict:
+        """Fetch highlights and notes for one Kindle book.
+
+        Returns {"asin", "title", "author", "highlights": [...]} where each highlight has
+        color, location, text and note. Returns {"error": "not_authenticated"} on expired
+        session, or {"error": "not_found"} if the book has no notebook entry.
+        """
+        async with self._lock:
+            page = await self._new_page()
+            try:
+                url = f"{KINDLE_NOTEBOOK_URL}?asin={asin}&contentLimitState=&"
+                await page.goto(url, wait_until="domcontentloaded")
+                if not await self._verify_authenticated(page):
+                    return {"error": "not_authenticated", "asin": asin, "highlights": []}
+
+                try:
+                    await page.wait_for_selector("#kp-notebook-annotations", timeout=20000)
+                except Exception:
+                    return {"error": "not_found", "asin": asin, "highlights": []}
+                await page.wait_for_timeout(2000)
+
+                # Long books load more annotations as you scroll; keep scrolling until stable.
+                previous = -1
+                for _ in range(50):
+                    count = await page.evaluate("document.querySelectorAll('#highlight').length")
+                    if count == previous:
+                        break
+                    previous = count
+                    await page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
+                    await page.wait_for_timeout(1500)
+
+                data = await page.evaluate(
+                    r"""(asin) => {
+                    const clean = s => (s || '').replace(/\u00a0/g, ' ').trim();
+                    const highlights = [...document.querySelectorAll('#highlight')].map(h => {
+                        const row = h.closest('.kp-notebook-row-separator') || h.parentElement;
+                        const header = clean((row.querySelector('#annotationHighlightHeader') || {}).innerText);
+                        const m = header.match(/^(\w+) highlight(?:\s*\|\s*(.*))?$/i);
+                        const loc = clean((m && m[2]) || '').replace(/^(Location|Page):\s*/i, '');
+                        const note = clean((row.querySelector('#note') || {}).innerText);
+                        return {
+                            color: m ? m[1].toLowerCase() : null,
+                            location: loc || null,
+                            text: clean(h.innerText),
+                            note: note || null,
+                        };
+                    });
+                    const titleEl = document.querySelector('h3.kp-notebook-metadata');
+                    const authorEl = titleEl && titleEl.nextElementSibling;
+                    return {
+                        title: titleEl ? clean(titleEl.innerText) : null,
+                        author: authorEl ? clean(authorEl.innerText).replace(/^By:\s*/, '') : null,
+                        highlights,
+                    };
+                }""",
+                    asin,
+                )
+                await self.save_session()
+                if not data["title"] and not data["highlights"]:
+                    return {"error": "not_found", "asin": asin, "highlights": []}
+                return {"error": None, "asin": asin, **data}
             finally:
                 await page.close()
 

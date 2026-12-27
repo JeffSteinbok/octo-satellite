@@ -65,6 +65,61 @@ def test_get_order_not_found(mock_session, client):
     assert resp.status_code == 404
 
 
+# -- Kindle --
+
+
+@patch("octo_satellite.routers.amazon.amazon_session")
+def test_kindle_books_success(mock_session, client):
+    mock_session.get_kindle_books = AsyncMock(
+        return_value={"error": None, "books": [{"asin": "B00B6U63ZE", "title": "T", "author": "A"}]}
+    )
+    resp = client.get("/amazon/kindle/books")
+    assert resp.status_code == 200
+    assert resp.json()["books"][0]["asin"] == "B00B6U63ZE"
+
+
+@patch("octo_satellite.routers.amazon.amazon_session")
+def test_kindle_books_expired(mock_session, client):
+    mock_session.get_kindle_books = AsyncMock(
+        return_value={"error": "not_authenticated", "books": []}
+    )
+    assert client.get("/amazon/kindle/books").status_code == 401
+
+
+@patch("octo_satellite.routers.amazon.amazon_session")
+def test_kindle_highlights_success(mock_session, client):
+    mock_session.get_kindle_highlights = AsyncMock(
+        return_value={
+            "error": None,
+            "asin": "B00B6U63ZE",
+            "title": "T",
+            "author": "A",
+            "highlights": [{"color": "yellow", "location": "150", "text": "x", "note": None}],
+        }
+    )
+    resp = client.get("/amazon/kindle/books/B00B6U63ZE/highlights")
+    assert resp.status_code == 200
+    data = resp.json()
+    assert "error" not in data
+    assert data["highlights"][0]["location"] == "150"
+
+
+@patch("octo_satellite.routers.amazon.amazon_session")
+def test_kindle_highlights_not_found(mock_session, client):
+    mock_session.get_kindle_highlights = AsyncMock(
+        return_value={"error": "not_found", "asin": "X", "highlights": []}
+    )
+    assert client.get("/amazon/kindle/books/X/highlights").status_code == 404
+
+
+@patch("octo_satellite.routers.amazon.amazon_session")
+def test_kindle_highlights_expired(mock_session, client):
+    mock_session.get_kindle_highlights = AsyncMock(
+        return_value={"error": "not_authenticated", "asin": "X", "highlights": []}
+    )
+    assert client.get("/amazon/kindle/books/X/highlights").status_code == 401
+
+
 # -- Cart --
 
 

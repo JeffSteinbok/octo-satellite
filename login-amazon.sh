@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Usage: ./login-amazon.sh
+# Usage: ./login-amazon.sh [--visible]
+#
+# --visible opens a real browser window instead of a headless one, so you can
+# complete bot checks ("I am human"), passkeys and approvals by hand. Use it when
+# headless sign-in gets stuck (e.g. on Windows, or any machine with a display).
 #
 # Run this from an interactive terminal (SSH is fine) on the machine hosting Octo
 # Satellite. It signs in to Amazon in a headless browser, starting from the saved
@@ -10,12 +14,22 @@ set -euo pipefail
 # picks up the new session. Credentials are neither logged nor passed through
 # environment variables.
 if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-    printf 'Usage: %s\n' "$(basename "$0")"
+    printf 'Usage: %s [--visible]\n' "$(basename "$0")"
     exit 0
+fi
+
+visible=0
+if [[ "${1:-}" == "--visible" ]]; then
+    visible=1
+elif [[ -n "${1:-}" ]]; then
+    printf 'Unknown option: %s\nUsage: %s [--visible]\n' "$1" "$(basename "$0")" >&2
+    exit 2
 fi
 
 project_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 python="$project_dir/.venv/bin/python"
+# Windows venvs (Git Bash) keep the interpreter in Scripts/
+[[ -x "$python" ]] || python="$project_dir/.venv/Scripts/python.exe"
 
 if [[ ! -x "$python" ]]; then
     printf 'Missing virtual environment Python: %s\n' "$python" >&2
@@ -23,9 +37,10 @@ if [[ ! -x "$python" ]]; then
 fi
 
 cd "$project_dir"
-PYTHONPATH=src "$python" - <<'PY'
+OCTO_LOGIN_VISIBLE="$visible" PYTHONPATH=src "$python" - <<'PY'
 import asyncio
 import getpass
+import os
 import sys
 import time
 
@@ -38,7 +53,11 @@ TIMEOUT_SECONDS = 300
 
 def prompt(text: str) -> str:
     # stdin is this heredoc, so read from the terminal directly
-    with open("/dev/tty") as tty:
+    try:
+        tty = open("/dev/tty")  # noqa: SIM115
+    except FileNotFoundError:
+        tty = open("CON")  # noqa: SIM115 - native Windows Python has no /dev/tty
+    with tty:
         sys.stdout.write(text)
         sys.stdout.flush()
         return tty.readline().strip()
@@ -78,17 +97,43 @@ async def step(page, announced: set[str]) -> bool:
 
 
 async def main() -> int:
-    ctx = await amazon_session.start(headless=True)
+    ctx = await amazon_session.start(headless=os.environ.get("OCTO_LOGIN_VISIBLE") != "1")
     page = await ctx.new_page()
     await page.goto(AUTH_CHECK_URL, wait_until="domcontentloaded")
 
     deadline = time.monotonic() + TIMEOUT_SECONDS
     announced: set[str] = set()
+    last_url = ""
     while time.monotonic() < deadline:
         await page.wait_for_timeout(1500)
 
+        # Progress breadcrumbs so a hang can be diagnosed
+        if page.url != last_url:
+            last_url = page.url
+            print(f"[page] {page.url.split('?')[0]}", flush=True)
+        try:
+            await page.screenshot(path=str(SESSION_DIR / "login-progress.png"))
+        except PlaywrightError:
+            pass
+
         if "ap/signin" not in page.url and "your-orders" in page.url:
             break
+
+        # After a passkey/approval sign-in Amazon may land on another page (home,
+        # etc.); once we're off the auth pages, go back to the orders page.
+        if (
+            "redirected" not in announced
+            and "/ap/" not in page.url
+            and "your-orders" not in page.url
+            and "amazon.com" in page.url
+            and not await visible(page, "text=I am human")
+        ):
+            announced.add("redirected")
+            try:
+                await page.goto(AUTH_CHECK_URL, wait_until="domcontentloaded")
+            except PlaywrightError:
+                pass
+            continue
 
         try:
             if not await step(page, announced):
